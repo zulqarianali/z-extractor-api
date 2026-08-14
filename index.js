@@ -126,18 +126,22 @@ async function resolveMedia(url) {
 
                 const seen = new Set();
                 for (const vs of (d.videoStreams || [])) {
-                    if (!vs.url || seen.has(vs.quality)) continue;
+                    // Skip LBRY (requires auth) and HLS (playlist, not downloadable file)
+                    if (!vs.url) continue;
+                    if (vs.quality === 'LBRY' || vs.quality === 'LBRY HLS') continue;
+                    if (vs.format === 'HLS' || vs.format === 'WEBM_VP9') continue;
+                    if (seen.has(vs.quality)) continue;
                     seen.add(vs.quality);
                     formats.push({
                         id          : `mp4-${(vs.quality||'hd').replace(/\W/g,'')}`,
                         type        : 'video',
                         format      : 'MP4',
                         quality     : vs.quality || 'HD',
-                        resolution  : vs.quality || '1080p',
-                        bitrate     : vs.fps ? `${vs.fps} fps` : 'High Speed',
+                        resolution  : vs.quality || '360p',
+                        bitrate     : vs.fps ? `${vs.fps} fps` : 'Standard',
                         size        : fmtSize(vs.contentLength),
                         has_audio   : !vs.videoOnly,
-                        download_url: vs.url      // ← DIRECT stream URL
+                        download_url: vs.url
                     });
                 }
 
