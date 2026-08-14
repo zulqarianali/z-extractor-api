@@ -314,23 +314,23 @@ async function resolveMedia(url, req) {
                     id: 'insta-hd',
                     type: 'video',
                     format: 'MP4',
-                    quality: 'HD (No Watermark)',
+                    quality: 'HD Download via igram.world',
                     resolution: '1080p',
                     bitrate: 'High Quality',
-                    size: 'Direct Stream',
+                    size: 'Opens Downloader',
                     has_audio: true,
-                    download_url: `https://igram.world/instagram-reels-downloader#${encodedUrl}`
+                    download_url: `https://igram.world/?url=${encodeURIComponent(url)}`
                 },
                 {
-                    id: 'insta-save',
+                    id: 'insta-save2',
                     type: 'video',
                     format: 'MP4',
-                    quality: 'Standard Quality',
+                    quality: 'Download via snapsave.app',
                     resolution: '720p',
                     bitrate: 'Standard',
-                    size: 'Direct Stream',
+                    size: 'Opens Downloader',
                     has_audio: true,
-                    download_url: `https://snapinsta.app/#${encodedUrl}`
+                    download_url: `https://snapsave.app/?url=${encodeURIComponent(url)}`
                 }
             ]
         };
