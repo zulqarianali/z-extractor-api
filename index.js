@@ -1,339 +1,226 @@
 /**
- * Z Download Platform - Universal Media Extractor Microservice
- * 
- * Handles multi-platform media resolution (YouTube, Instagram, TikTok, Facebook,
- * Twitter/X, Pinterest, Vimeo, etc.) and returns structured JSON stream responses.
- * 
- * Deployment Target: Render.com / Railway / Vercel / VPS (Free Tier Ready)
+ * Z Download Platform - Universal Media Extractor Microservice v3
+ *
+ * Returns DIRECT stream URLs (no proxy overhead) so any server can redirect to them.
+ * Deployment: Vercel / Render / Railway (Free Tier Ready)
  */
 
 const express = require('express');
-const cors = require('cors');
-const https = require('https');
-const http = require('http');
+const cors    = require('cors');
 
-const app = express();
+const app  = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json());
 
-// ---- PIPED INSTANCES (fallback chain) ----
 const PIPED_INSTANCES = [
     'https://api.piped.private.coffee',
     'https://pipedapi.kavin.rocks',
-    'https://piped-api.garudalinux.org',
-    'https://piped.adminforge.de/api'
+    'https://piped-api.garudalinux.org'
 ];
 
-// Health Check Endpoint
-app.get('/', (req, res) => {
-    res.json({
-        status: 'online',
-        service: 'Z Download Extractor Microservice Engine',
-        version: '2.0.0',
-        usage: '/api/extract?url=YOUR_MEDIA_URL'
-    });
+// ── Health check ──────────────────────────────────────────────────────────────
+app.get('/', (req, res) => res.json({
+    status : 'online',
+    service: 'Z Download Extractor Microservice Engine',
+    version: '3.0.0',
+    usage  : '/api/extract?url=YOUR_MEDIA_URL'
+}));
+
+// ── GET /api/extract ──────────────────────────────────────────────────────────
+app.get('/api/extract', async (req, res) => {
+    const url = req.query.url;
+    if (!url) return res.status(400).json({ status: 'error', message: 'Missing ?url= parameter.' });
+    try { return res.json(await resolveMedia(url)); }
+    catch (e) { return res.status(500).json({ status: 'error', message: e.message }); }
 });
 
-// ----------------------------------------------------------
-// PROXY DOWNLOAD ENDPOINT
-// Streams any remote video/audio file through the server
-// so the browser downloads it directly, bypassing CORS/DRM.
-// Usage: /api/proxy?url=ENCODED_STREAM_URL&filename=myvideo.mp4
-// ----------------------------------------------------------
-app.get('/api/proxy', async (req, res) => {
+// ── POST /api/extract ─────────────────────────────────────────────────────────
+app.post('/api/extract', async (req, res) => {
+    const url = req.body?.url || req.query.url;
+    if (!url) return res.status(400).json({ status: 'error', message: 'Missing url in body.' });
+    try { return res.json(await resolveMedia(url)); }
+    catch (e) { return res.status(500).json({ status: 'error', message: e.message }); }
+});
+
+// ── PROXY /api/proxy (streams remote file through this server) ────────────────
+const https = require('https');
+const http  = require('http');
+
+app.get('/api/proxy', (req, res) => {
     const streamUrl = req.query.url;
     const filename  = req.query.filename || 'download.mp4';
 
-    if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) {
-        return res.status(400).json({ status: 'error', message: 'Invalid or missing stream URL.' });
-    }
+    if (!streamUrl || !/^https?:\/\//i.test(streamUrl))
+        return res.status(400).json({ status: 'error', message: 'Invalid stream URL.' });
 
-    try {
-        const protocol = streamUrl.startsWith('https') ? https : http;
-
-        const request = protocol.get(streamUrl, {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
-                'Accept': '*/*',
-                'Accept-Encoding': 'identity',
-                'Range': req.headers['range'] || 'bytes=0-'
-            }
-        }, (upstream) => {
-            // Follow redirects up to 3 levels
-            if (upstream.statusCode === 301 || upstream.statusCode === 302 || upstream.statusCode === 307 || upstream.statusCode === 308) {
-                const redirectUrl = upstream.headers.location;
-                if (redirectUrl) {
-                    return res.redirect(`/api/proxy?url=${encodeURIComponent(redirectUrl)}&filename=${encodeURIComponent(filename)}`);
-                }
-            }
-
-            const ext = filename.split('.').pop().toLowerCase();
-            let contentType = 'video/mp4';
-            if (ext === 'mp3' || ext === 'm4a') contentType = 'audio/mpeg';
-            else if (ext === 'webm') contentType = 'video/webm';
-
-            res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-            res.setHeader('Content-Type', upstream.headers['content-type'] || contentType);
-            res.setHeader('Access-Control-Allow-Origin', '*');
-
-            if (upstream.headers['content-length']) {
-                res.setHeader('Content-Length', upstream.headers['content-length']);
-            }
-            if (upstream.headers['content-range']) {
-                res.setHeader('Content-Range', upstream.headers['content-range']);
-            }
-
-            const statusCode = upstream.statusCode === 206 ? 206 : 200;
-            res.status(statusCode);
-            upstream.pipe(res);
-        });
-
-        request.on('error', (err) => {
-            console.error('Proxy error:', err.message);
-            if (!res.headersSent) {
-                res.status(500).json({ status: 'error', message: 'Stream proxy failed: ' + err.message });
-            }
-        });
-
-    } catch (e) {
-        if (!res.headersSent) {
-            res.status(500).json({ status: 'error', message: e.message });
+    const proto = streamUrl.startsWith('https') ? https : http;
+    proto.get(streamUrl, {
+        headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+            'Accept': '*/*',
+            'Range': req.headers['range'] || 'bytes=0-'
         }
-    }
+    }, upstream => {
+        // Follow redirects
+        if ([301,302,307,308].includes(upstream.statusCode) && upstream.headers.location) {
+            return res.redirect(`/api/proxy?url=${encodeURIComponent(upstream.headers.location)}&filename=${encodeURIComponent(filename)}`);
+        }
+        const ext = filename.split('.').pop().toLowerCase();
+        const mime = ext === 'mp3' || ext === 'm4a' ? 'audio/mpeg' : ext === 'webm' ? 'video/webm' : 'video/mp4';
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.setHeader('Content-Type', upstream.headers['content-type'] || mime);
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        if (upstream.headers['content-length']) res.setHeader('Content-Length', upstream.headers['content-length']);
+        if (upstream.headers['content-range'])  res.setHeader('Content-Range',  upstream.headers['content-range']);
+        res.status(upstream.statusCode === 206 ? 206 : 200);
+        upstream.pipe(res);
+    }).on('error', err => {
+        if (!res.headersSent) res.status(500).json({ status: 'error', message: err.message });
+    });
 });
 
-// Primary Extraction Route
-app.get('/api/extract', async (req, res) => {
-    const targetUrl = req.query.url;
-    if (!targetUrl) {
-        return res.status(400).json({ status: 'error', message: 'Missing ?url= parameter.' });
-    }
-    try {
-        const metadata = await resolveMedia(targetUrl, req);
-        return res.json(metadata);
-    } catch (error) {
-        console.error('Extractor error:', error);
-        return res.status(500).json({ status: 'error', message: 'Extraction error: ' + error.message });
-    }
-});
+// ── Helpers ───────────────────────────────────────────────────────────────────
 
-app.post('/api/extract', async (req, res) => {
-    const targetUrl = req.body.url || req.query.url;
-    if (!targetUrl) {
-        return res.status(400).json({ status: 'error', message: 'Missing url in body.' });
-    }
-    try {
-        const metadata = await resolveMedia(targetUrl, req);
-        return res.json(metadata);
-    } catch (error) {
-        console.error('Extractor error:', error);
-        return res.status(500).json({ status: 'error', message: 'Extraction error: ' + error.message });
-    }
-});
-
-// ---- Helpers ----
-
-function formatDuration(seconds) {
-    if (!seconds || isNaN(seconds)) return '03:30';
-    const s = parseInt(seconds, 10);
-    const m = Math.floor(s / 60);
-    const sec = s % 60;
-    return `${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
+function fmtDuration(s) {
+    if (!s || isNaN(s)) return '03:30';
+    const sec = parseInt(s, 10);
+    return `${Math.floor(sec/60).toString().padStart(2,'0')}:${(sec%60).toString().padStart(2,'0')}`;
 }
 
-/**
- * Build a proxy download URL pointing at this server.
- * If running on Vercel (req.hostname ends in vercel.app) or has a host header, use that.
- */
-function makeProxyUrl(req, streamUrl, filename) {
-    let base;
-    if (req && req.headers && req.headers.host) {
-        const proto = req.headers['x-forwarded-proto'] || (req.connection && req.connection.encrypted ? 'https' : 'http');
-        base = `${proto}://${req.headers.host}`;
-    } else {
-        base = `http://localhost:${PORT}`;
-    }
-    return `${base}/api/proxy?url=${encodeURIComponent(streamUrl)}&filename=${encodeURIComponent(filename)}`;
+function fmtSize(bytes) {
+    if (!bytes) return 'Direct Stream';
+    const mb = parseInt(bytes) / (1024 * 1024);
+    return mb > 1 ? `${mb.toFixed(1)} MB` : `${(parseInt(bytes)/1024).toFixed(0)} KB`;
 }
 
-/**
- * Universal Media Resolver
- */
-async function resolveMedia(url, req) {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
+function safeName(str) {
+    return (str || 'video').replace(/[^a-zA-Z0-9]/g, '_').slice(0, 50);
+}
 
-    let platform = 'Universal Media';
-    let platformSlug = 'globe';
-    let title = 'Downloaded Media';
-    let author = '@creator';
-    let duration = '03:30';
-    let thumbnail = 'https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=600&auto=format&fit=crop&q=80';
+// ── Core resolver ─────────────────────────────────────────────────────────────
+async function resolveMedia(url) {
+    const { hostname: host } = new URL(url);
 
-    // ---- YOUTUBE via Piped ----
+    // ── YouTube via Piped ──────────────────────────────────────────────────
     if (host.includes('youtube.com') || host.includes('youtu.be')) {
-        platform = 'YouTube';
-        platformSlug = 'youtube';
-        const vidMatch = url.match(/(?:v=|\/v\/|youtu\.be\/|\/embed\/|\/shorts\/)([a-zA-Z0-9_-]{11})/);
-        const vid = vidMatch ? vidMatch[1] : null;
+        const m = url.match(/(?:v=|\/v\/|youtu\.be\/|\/embed\/|\/shorts\/)([a-zA-Z0-9_-]{11})/);
+        const vid = m?.[1];
+        if (!vid) return errResp('YouTube', 'youtube', url, 'Could not parse video ID.');
 
-        if (vid) {
-            thumbnail = `https://img.youtube.com/vi/${vid}/hqdefault.jpg`;
-            title = `YouTube Video (${vid})`;
+        const thumb = `https://img.youtube.com/vi/${vid}/hqdefault.jpg`;
 
-            for (const instance of PIPED_INSTANCES) {
-                try {
-                    const r = await fetch(`${instance}/streams/${vid}`, {
-                        signal: AbortSignal.timeout(5000)
+        for (const inst of PIPED_INSTANCES) {
+            try {
+                const r = await fetch(`${inst}/streams/${vid}`, { signal: AbortSignal.timeout(6000) });
+                if (!r.ok) continue;
+                const d = await r.json();
+                if (!d?.videoStreams?.length && !d?.audioStreams?.length) continue;
+
+                const title    = d.title    || `YouTube Video ${vid}`;
+                const author   = d.uploader || 'YouTube Creator';
+                const duration = fmtDuration(d.duration);
+                const thumbnail = d.thumbnailUrl || thumb;
+                const formats  = [];
+
+                const seen = new Set();
+                for (const vs of (d.videoStreams || [])) {
+                    if (!vs.url || seen.has(vs.quality)) continue;
+                    seen.add(vs.quality);
+                    formats.push({
+                        id          : `mp4-${(vs.quality||'hd').replace(/\W/g,'')}`,
+                        type        : 'video',
+                        format      : 'MP4',
+                        quality     : vs.quality || 'HD',
+                        resolution  : vs.quality || '1080p',
+                        bitrate     : vs.fps ? `${vs.fps} fps` : 'High Speed',
+                        size        : fmtSize(vs.contentLength),
+                        has_audio   : !vs.videoOnly,
+                        download_url: vs.url      // ← DIRECT stream URL
                     });
-                    if (!r.ok) continue;
-                    const d = await r.json();
-                    if (!d || !d.videoStreams) continue;
-
-                    title     = d.title || title;
-                    author    = d.uploader || 'YouTube Creator';
-                    duration  = formatDuration(d.duration);
-                    if (d.thumbnailUrl) thumbnail = d.thumbnailUrl;
-
-                    const formats = [];
-
-                    // Video streams
-                    const seenQ = new Set();
-                    for (const vs of (d.videoStreams || [])) {
-                        if (!vs.url || seenQ.has(vs.quality)) continue;
-                        seenQ.add(vs.quality);
-                        const safeQ = (vs.quality || 'HD').toLowerCase().replace(/[^a-z0-9]/g, '');
-                        const fname = `${title.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 40)}_${vs.quality || 'HD'}.mp4`;
-                        formats.push({
-                            id: `mp4-${safeQ}`,
-                            type: 'video',
-                            format: 'MP4',
-                            quality: vs.quality || 'HD',
-                            resolution: vs.quality || '1080p',
-                            bitrate: vs.fps ? `${vs.fps} fps` : 'High Speed',
-                            size: vs.contentLength ? `${(parseInt(vs.contentLength) / (1024 * 1024)).toFixed(1)} MB` : 'Direct Stream',
-                            has_audio: vs.videoOnly === false || !vs.videoOnly,
-                            download_url: makeProxyUrl(req, vs.url, fname)
-                        });
-                    }
-
-                    // Audio streams
-                    for (const as of (d.audioStreams || []).slice(0, 2)) {
-                        if (!as.url) continue;
-                        const fname = `${title.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 40)}_audio.mp3`;
-                        formats.push({
-                            id: `mp3-${as.bitrate || 320}`,
-                            type: 'audio',
-                            format: 'MP3',
-                            quality: `Audio (${as.bitrate || 320} kbps)`,
-                            resolution: 'Stereo',
-                            bitrate: `${as.bitrate || 320} kbps`,
-                            size: as.contentLength ? `${(parseInt(as.contentLength) / (1024 * 1024)).toFixed(1)} MB` : 'Audio Track',
-                            has_audio: true,
-                            download_url: makeProxyUrl(req, as.url, fname)
-                        });
-                    }
-
-                    if (formats.length > 0) {
-                        return { status: 'success', platform, platform_slug: platformSlug, title, author, duration, thumbnail, source_url: url, formats };
-                    }
-                } catch (e) {
-                    // try next Piped instance
                 }
-            }
+
+                for (const as of (d.audioStreams || []).slice(0, 2)) {
+                    if (!as.url) continue;
+                    formats.push({
+                        id          : `mp3-${as.bitrate||320}`,
+                        type        : 'audio',
+                        format      : 'MP3',
+                        quality     : `Audio (${as.bitrate||320} kbps)`,
+                        resolution  : 'Stereo',
+                        bitrate     : `${as.bitrate||320} kbps`,
+                        size        : fmtSize(as.contentLength),
+                        has_audio   : true,
+                        download_url: as.url      // ← DIRECT stream URL
+                    });
+                }
+
+                if (formats.length) {
+                    return { status:'success', platform:'YouTube', platform_slug:'youtube', title, author, duration, thumbnail, source_url:url, formats };
+                }
+            } catch { /* try next */ }
         }
+
+        return errResp('YouTube', 'youtube', url, 'All extraction engines are currently busy. Please try again in a moment.');
     }
 
-    // ---- TIKTOK via Tikwm ----
-    else if (host.includes('tiktok.com')) {
-        platform = 'TikTok';
-        platformSlug = 'tiktok';
-        title = 'TikTok Clip';
-        author = '@tiktok_creator';
-        duration = '00:30';
-
+    // ── TikTok via Tikwm ──────────────────────────────────────────────────
+    if (host.includes('tiktok.com')) {
         try {
             const r = await fetch('https://www.tikwm.com/api/', {
-                method: 'POST',
+                method : 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: `url=${encodeURIComponent(url)}&count=12&cursor=0&web=1&hd=1`,
-                signal: AbortSignal.timeout(5000)
+                body   : `url=${encodeURIComponent(url)}&count=12&cursor=0&web=1&hd=1`,
+                signal : AbortSignal.timeout(6000)
             });
             const d = await r.json();
-            if (d && d.code === 0 && d.data) {
+            if (d?.code === 0 && d?.data) {
                 const info = d.data;
-                title     = info.title || title;
-                author    = `@${info.author?.unique_id || 'tiktok_creator'}`;
-                thumbnail = info.cover || thumbnail;
-                duration  = formatDuration(info.duration);
-
+                const title = info.title || 'TikTok Video';
                 const formats = [];
-                if (info.play) {
-                    const fname = `${title.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 40)}_HD.mp4`;
-                    formats.push({ id: 'tiktok-hd', type: 'video', format: 'MP4', quality: 'HD No Watermark', resolution: '1080p', bitrate: 'HQ', size: 'Direct Stream', has_audio: true, download_url: makeProxyUrl(req, info.play, fname) });
-                }
-                if (info.wmplay) {
-                    const fname = `${title.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 40)}_watermark.mp4`;
-                    formats.push({ id: 'tiktok-wm', type: 'video', format: 'MP4', quality: 'With Watermark', resolution: '1080p', bitrate: 'HQ', size: 'Direct Stream', has_audio: true, download_url: makeProxyUrl(req, info.wmplay, fname) });
-                }
-                if (info.music) {
-                    const fname = `${title.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 40)}_audio.mp3`;
-                    formats.push({ id: 'tiktok-audio', type: 'audio', format: 'MP3', quality: 'Audio Only', resolution: 'Stereo', bitrate: '128 kbps', size: 'Audio Track', has_audio: true, download_url: makeProxyUrl(req, info.music, fname) });
-                }
-
-                if (formats.length > 0) {
-                    return { status: 'success', platform, platform_slug: platformSlug, title, author, duration, thumbnail, source_url: url, formats };
+                if (info.play)   formats.push({ id:'tt-hd',    type:'video', format:'MP4', quality:'HD No Watermark', resolution:'1080p', bitrate:'HQ', size:'Direct Stream', has_audio:true, download_url:info.play });
+                if (info.wmplay) formats.push({ id:'tt-wm',    type:'video', format:'MP4', quality:'With Watermark',  resolution:'1080p', bitrate:'HQ', size:'Direct Stream', has_audio:true, download_url:info.wmplay });
+                if (info.music)  formats.push({ id:'tt-audio', type:'audio', format:'MP3', quality:'Audio Track',     resolution:'Stereo', bitrate:'128 kbps', size:'Audio', has_audio:true, download_url:info.music });
+                if (formats.length) {
+                    return {
+                        status:'success', platform:'TikTok', platform_slug:'tiktok',
+                        title, author:`@${info.author?.unique_id||'tiktok_creator'}`,
+                        duration: fmtDuration(info.duration),
+                        thumbnail: info.cover || 'https://images.unsplash.com/photo-1611162616305-c69b3fa7fbe0?w=600&auto=format&fit=crop&q=80',
+                        source_url: url, formats
+                    };
                 }
             }
-        } catch (e) { /* fallthrough */ }
+        } catch { /* fallthrough */ }
+        return errResp('TikTok', 'tiktok', url, 'TikTok extraction failed. The link may be private or unavailable.');
     }
 
-    // ---- INSTAGRAM ----
-    // Instagram requires auth session. We return trusted third-party downloader links.
-    else if (host.includes('instagram.com')) {
-        platform = 'Instagram';
-        platformSlug = 'instagram';
-        title = 'Instagram Reel / Post / Story';
-        author = '@instagram_creator';
-        duration = '00:45';
-        const encodedUrl = encodeURIComponent(url);
-
-        return {
-            status: 'error',
-            platform: 'Instagram',
-            platform_slug: 'instagram',
-            title: 'Instagram Reel / Post',
-            author: '@instagram_creator',
-            duration: 'Reel/Video',
-            thumbnail: 'https://images.unsplash.com/photo-1611162616305-c69b3fa7fbe0?w=600&auto=format&fit=crop&q=80',
-            source_url: url,
-            message: 'Instagram videos require a login session to download. Please try a YouTube or TikTok link instead.'
-        };
-    } else if (host.includes('facebook.com') || host.includes('fb.watch')) {
-        platform = 'Facebook'; platformSlug = 'facebook';
-        title = 'Facebook Video Stream'; author = 'Facebook Creator'; duration = '02:15';
-    } else if (host.includes('twitter.com') || host.includes('x.com')) {
-        platform = 'Twitter / X'; platformSlug = 'twitter';
-        title = 'Twitter / X Video Clip'; author = '@x_user'; duration = '01:10';
-    } else if (host.includes('pinterest.com') || host.includes('pin.it')) {
-        platform = 'Pinterest'; platformSlug = 'pinterest';
-        title = 'Pinterest Pin'; author = 'Pinterest Board'; duration = 'Image/Video';
+    // ── Instagram ─────────────────────────────────────────────────────────
+    if (host.includes('instagram.com')) {
+        return errResp('Instagram', 'instagram', url, 'Instagram videos require a login session and cannot be downloaded automatically. Try a YouTube or TikTok link.');
     }
 
-    // Generic fallback — show error, don't pretend
-    return {
-        status: 'error',
-        message: `Could not extract real download stream for this URL. YouTube and TikTok are supported. Instagram/Facebook require additional auth.`,
-        platform, platform_slug: platformSlug, title, author, duration, thumbnail, source_url: url
-    };
+    // ── Facebook ──────────────────────────────────────────────────────────
+    if (host.includes('facebook.com') || host.includes('fb.watch')) {
+        return errResp('Facebook', 'facebook', url, 'Facebook videos require authentication to download. Try a YouTube or TikTok link.');
+    }
+
+    // ── Twitter / X ───────────────────────────────────────────────────────
+    if (host.includes('twitter.com') || host.includes('x.com')) {
+        return errResp('Twitter / X', 'twitter', url, 'Twitter/X video extraction requires API access. Try a YouTube or TikTok link.');
+    }
+
+    return errResp('Unknown', 'globe', url, 'This platform is not yet supported. Currently supported: YouTube, TikTok.');
 }
 
-if (process.env.NODE_ENV !== 'production' || require.main === module) {
-    app.listen(PORT, () => {
-        console.log(`Z Extractor Microservice running on port ${PORT}`);
-    });
+function errResp(platform, slug, url, message) {
+    return { status:'error', platform, platform_slug:slug, source_url:url, message };
+}
+
+// ── Start server ──────────────────────────────────────────────────────────────
+if (require.main === module) {
+    app.listen(PORT, () => console.log(`Z Extractor running on port ${PORT}`));
 }
 
 module.exports = app;
