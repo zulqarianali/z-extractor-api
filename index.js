@@ -301,38 +301,15 @@ async function resolveMedia(url, req) {
         const encodedUrl = encodeURIComponent(url);
 
         return {
-            status: 'success',
+            status: 'error',
             platform: 'Instagram',
             platform_slug: 'instagram',
-            title: 'Instagram Video / Reel',
+            title: 'Instagram Reel / Post',
             author: '@instagram_creator',
             duration: 'Reel/Video',
             thumbnail: 'https://images.unsplash.com/photo-1611162616305-c69b3fa7fbe0?w=600&auto=format&fit=crop&q=80',
             source_url: url,
-            formats: [
-                {
-                    id: 'insta-hd',
-                    type: 'video',
-                    format: 'MP4',
-                    quality: 'HD Download via igram.world',
-                    resolution: '1080p',
-                    bitrate: 'High Quality',
-                    size: 'Opens Downloader',
-                    has_audio: true,
-                    download_url: `https://igram.world/?url=${encodeURIComponent(url)}`
-                },
-                {
-                    id: 'insta-save2',
-                    type: 'video',
-                    format: 'MP4',
-                    quality: 'Download via snapsave.app',
-                    resolution: '720p',
-                    bitrate: 'Standard',
-                    size: 'Opens Downloader',
-                    has_audio: true,
-                    download_url: `https://snapsave.app/?url=${encodeURIComponent(url)}`
-                }
-            ]
+            message: 'Instagram videos require a login session to download. Please try a YouTube or TikTok link instead.'
         };
     } else if (host.includes('facebook.com') || host.includes('fb.watch')) {
         platform = 'Facebook'; platformSlug = 'facebook';
